@@ -77,7 +77,9 @@ export function setupEngine(project){
   }
 
 
-  function tick(time){
+  let dt = 0;
+  let lastTime = 0;
+  function tick(time = 0){
 
     if(vp.resized){
 
@@ -95,7 +97,7 @@ export function setupEngine(project){
       camera.updateProjectionMatrix();
 
 
-      const viewSize = getViewSizeAtDepth(camera, camera.position.z);
+      const viewSize = getViewSizeAtDepth(camera, camera.position.y);
 
       vp.scene.width = viewSize.width;
       vp.scene.height = viewSize.height;
@@ -106,9 +108,11 @@ export function setupEngine(project){
 
     }
 
+    dt = time - lastTime;
     lenis.raf(time * 1000); // Convert time from seconds to milliseconds
-    project.tick(engine, time);
+    project.tick(engine, time, dt);
     renderer.render(scene, camera)
+    lastTime = time;
   }
 
 

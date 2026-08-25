@@ -1,180 +1,92 @@
 import * as THREE from 'three'
 import gsap from 'gsap'
-import ScrollTrigger from 'gsap/ScrollTrigger'
-import {BMFontLoader, Text2DGeometry, createText2DMaterial} from "../../base/font_library/three"
-import { GPUComputationRenderer } from 'three/addons/misc/GPUComputationRenderer.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import {noise} from "../../shader/noise";
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-let uTime = new THREE.Uniform(0)
+import * as UI from "../../base/debug/ui.js";
+import { debugSkeleton } from "../../base/debug/skeleton.js";
 
-let particleMesh;
-let positionVariable;
+// import { WiggleBone } from "wiggle";
+import { WiggleBone } from "wiggle/spring";
 
+let uMouse = new THREE.Uniform(new THREE.Vector2());
 let controls;
+let snakeMesh;
+let skeleton;
+let bgMesh;
+let wiggleBones = []
+let rootBone;
+let sound;
+let analyzer;
+
+export async function load(){
+
+  const loader = new GLTFLoader();
+  const textureLoader = new THREE.TextureLoader();
+  const audioLoader = new THREE.AudioLoader();
+
+  const modelPromise = loader.loadAsync('/snake-0.1.glb')
+  const texturePromise = textureLoader.loadAsync("/background.png");
+  const shadowPromise = textureLoader.loadAsync("/shadow.png");
+  const musicPromise = audioLoader.loadAsync("/music.mp3");
+
+  const model = await modelPromise;
+  const bgTexture = await texturePromise;
+  const shadowTexture = await shadowPromise;
+  const musicBuffer = await musicPromise;
 
 
-const positionShader = `
-
-uniform float uTime;
-${noise}
-void main() {
-    vec2 uv = gl_FragCoord.xy / resolution.xy;
-
-    vec4 position = texture2D(tPosition, uv);
-    
-    position.xyz +=  curlNoise(position.xyz * 0.03) * 0.08;
-
-    gl_FragColor = vec4(position);
-}
-
-`
-
-let gpuCompute;
-
-function fillPositions(texture) {
-  const data = texture.image.data
-
-  for (let i = 0; i < data.length; i += 4) {
-    data[i + 0] = (Math.random() - 0.5) * 40.01 // x
-    data[i + 1] = (Math.random() - 0.5) * 40.01 // y
-    data[i + 2] = (Math.random() - 0.5) * 40.01 // z
-    data[i + 3] = Math.random() ;
-  }
-}
-
-export function init(engine, loadData){
-
-
-  const size = 256;
-  gpuCompute = new GPUComputationRenderer(
-    size,
-    size,
-    engine.renderer
-  );
-
-  const positionTexture = gpuCompute.createTexture();
-
-  fillPositions(positionTexture);
-  
-
-   positionVariable = gpuCompute.addVariable(
-    'tPosition',
-    positionShader,
-    positionTexture
-  );
-
-  positionVariable.material.uniforms.uTime = uTime;
-
-  gpuCompute.setVariableDependencies(positionVariable, [
-    positionVariable,
-  ])
-
-  const error = gpuCompute.init()
-
-  if (error !== null) {
-    console.error(error)
-  }
-
-  /*** We will code bellow in the next slides ***/
- controls = new OrbitControls(engine.camera, engine.renderer.domElement);
-
-controls.enableDamping = true;
-controls.dampingFactor = 0.05;
-
-controls.enableZoom = true;
-controls.enablePan = true;
-controls.enableRotate = true;
-
-
-  const count = size * size;
-  const geometry = new THREE.BoxGeometry(0.25,0.25,0.25);
-
-  // one vec2 per instance
-  const references = new Float32Array(count * 2)
-
-  for (let i = 0; i < count; i++) {
-    const x = i % size
-    const y = Math.floor(i / size)
-
-    references[i * 2 + 0] = (x + 0.5) / size
-    references[i * 2 + 1] = (y + 0.5) / size
-  }
-
-  geometry.setAttribute(
-    'reference',
-    new THREE.InstancedBufferAttribute(references, 2)
-  )
-
-   const material = new THREE.ShaderMaterial({
-    transparent: true,
-    uniforms: {
-      uPositionTexture: new THREE.Uniform(gpuCompute.getCurrentRenderTarget(positionVariable).texture),
-    },
-    vertexShader: `
-    attribute vec2 reference;
-
-    uniform sampler2D uPositionTexture;
-    varying vec2 vUv;
-    varying vec3 vNormal;
-
-    void main() {
-        vec4 instanceData =
-            texture2D(uPositionTexture, reference);
-
-        vNormal = normal;
-
-        vec3 transformed = position;
-
-        // move whole plane to this simulated position
-        transformed += instanceData.xyz;
-
-        vUv = uv;
-        gl_Position =
-            projectionMatrix *
-            modelViewMatrix *
-            vec4(transformed, 1.0);
-    }
-
-    `,
-    fragmentShader: /* glsl */`
-    varying vec2 vUv;
-    varying vec3 vNormal;
-    void main(){
-
-      vec3 color = vec3(vNormal * 0.5 + 0.5);
-
-      gl_FragColor = vec4(color, 1. );
-    }
-    `,
-  })
-
-  const mesh = new THREE.InstancedMesh(
-    geometry,
-    material,
-    count
-  )
-  engine.scene.add(mesh);
-  mesh.renderOrder = 10000;
-  particleMesh = mesh;
-
+  return { model, bgTexture, musicBuffer, shadowTexture };
 
 }
 
-export function resize(engine){
 
+export function init(engine, loadData) {
+
+  engine.camera.position.y = 10;
+  engine.camera.position.z = 0;
+  engine.camera.lookAt(0,0,0)
+
+  controls = new OrbitControls(engine.camera, engine.renderer.domElement);
+
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.05;
+
+  controls.enableZoom = true;
+  controls.enablePan = true;
+  controls.enableRotate = true;
+
+  const plane = new THREE.PlaneGeometry();
+  const planeMat = new THREE.MeshBasicMaterial({
+   map: loadData.bgTexture, depthWrite: false, depthTest: false 
+  });
+  bgMesh = new THREE.Mesh(plane,planeMat);
+  bgMesh.rotation.x = -Math.PI / 2
+
+  engine.scene.add(bgMesh)
+
+  engine.scene.add(loadData.model.scene)
+
+  skeleton = loadData.model.scene.children[0].children[1];
+  snakeMesh = loadData.model.scene.children[0].children[0];
+
+  const newMaterial = new THREE.MeshBasicMaterial();
+  newMaterial.transparent = true;
+
+  newMaterial.map = snakeMesh.material.map;
+  snakeMesh.material = newMaterial;
 
 }
 
-export function tick(engine, time){
+export function resize(engine) {
+
+}
 
 
-  uTime.value = time;
+export function tick(engine, time, dt) {
+
+
   controls.update();
-    gpuCompute.compute();
-
-    particleMesh.material.uniforms.uPositionTexture.value = gpuCompute.getCurrentRenderTarget(positionVariable).texture;
-
 }
 
 

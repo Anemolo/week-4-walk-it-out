@@ -1,269 +1,144 @@
 import * as THREE from 'three'
 import gsap from 'gsap'
-import ScrollTrigger from 'gsap/ScrollTrigger'
-import {BMFontLoader, Text2DGeometry, createText2DMaterial} from "../../base/font_library/three"
-import { GPUComputationRenderer } from 'three/addons/misc/GPUComputationRenderer.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import {noise} from "../../shader/noise";
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-let uTime = new THREE.Uniform(0)
+import * as UI from "../../base/debug/ui.js";
+import { debugSkeleton } from "../../base/debug/skeleton.js";
+
+// import { WiggleBone } from "wiggle";
+import { WiggleBone } from "wiggle/spring";
+
 let uMouse = new THREE.Uniform(new THREE.Vector2());
-
-let particleMesh;
-let positionVariable;
-
 let controls;
+let snakeMesh;
+let skeleton;
+let bgMesh;
+let wiggleBones = []
+let rootBone;
+let sound;
+let analyzer;
+
+export async function load(){
+
+  const loader = new GLTFLoader();
+  const textureLoader = new THREE.TextureLoader();
+  const audioLoader = new THREE.AudioLoader();
+
+  const modelPromise = loader.loadAsync('/snake-0.1.glb')
+  const texturePromise = textureLoader.loadAsync("/background.png");
+  const shadowPromise = textureLoader.loadAsync("/shadow.png");
+  const musicPromise = audioLoader.loadAsync("/music.mp3");
+
+  const model = await modelPromise;
+  const bgTexture = await texturePromise;
+  const shadowTexture = await shadowPromise;
+  const musicBuffer = await musicPromise;
 
 
-const positionShader = `
+  return { model, bgTexture, musicBuffer, shadowTexture };
 
-uniform float uTime;
-uniform vec2 uMouse;
-
-precision highp sampler3D;
-uniform sampler3D tVolume;
-
-
-float sdf(vec3 p){
-  return texture(tVolume, ( p -0.5 ) * 0.02 + 0.5).r;
-}
-
-vec3 sdfNormal(vec3 p) {
-    float e = 2.0 / 128.0;
-
-    return normalize(vec3(
-        sdf(p + vec3(e, 0.0, 0.0)) - sdf(p - vec3(e, 0.0, 0.0)),
-        sdf(p + vec3(0.0, e, 0.0)) - sdf(p - vec3(0.0, e, 0.0)),
-        sdf(p + vec3(0.0, 0.0, e)) - sdf(p - vec3(0.0, 0.0, e))
-    ));
-}
-
-${noise}
-
-void main() {
-    vec2 uv = gl_FragCoord.xy / resolution.xy;
-
-    vec4 position = texture2D(tPosition, uv);
-    
-    position.xyz +=  curlNoise(position.xyz * 0.23) * 0.01;
-    
-    float d = sdf(position.xyz);
-    vec3 n = sdfNormal(position.xyz);
-
-    position.xyz -= d * n * 1.1;
-  
-
-    vec2 toMouse = position.xy - uMouse;
-    float len = length(toMouse);
-    len = smoothstep(10., 0., len);
-    
-    position.xy += normalize(position.xy - uMouse) * 0.63 * len;
-
-    position.a -= 0.001;
-    if(position.a < 0.){
-      position.xyz = snoiseVec3(position.xyz) * 20.;
-      position.a = 1.;
-
-    }
-
-    gl_FragColor = vec4(position);
-}
-
-`
-
-export async function load() {
-
-  const json = await fetch('/volume-mini.json').then(r => r.json());
-
-  const [width, height, depth] = json.userData.size;
-  const data = new Float32Array(json.data);
-
-  const sdfTexture = new THREE.Data3DTexture(
-    data,
-    width,
-    height,
-    depth
-  );
-
-  sdfTexture.format = THREE.RedFormat;
-  sdfTexture.type = THREE.FloatType;
-
-  sdfTexture.minFilter = THREE.LinearFilter;
-  sdfTexture.magFilter = THREE.LinearFilter;
-
-  sdfTexture.wrapS = THREE.ClampToEdgeWrapping;
-  sdfTexture.wrapT = THREE.ClampToEdgeWrapping;
-  sdfTexture.wrapR = THREE.ClampToEdgeWrapping;
-
-  sdfTexture.unpackAlignment = 1;
-
-  sdfTexture.needsUpdate = true;
-
-  return {
-    sdfTexture
-  }
-};
-let gpuCompute;
-
-function fillPositions(texture) {
-  const data = texture.image.data
-
-  for (let i = 0; i < data.length; i += 4) {
-    data[i + 0] = (Math.random() - 0.5) * 40.01 // x
-    data[i + 1] = (Math.random() - 0.5) * 40.01 // y
-    data[i + 2] = (Math.random() - 0.5) * 40.01 // z
-    data[i + 3] = Math.random() ;
-  }
 }
 
 
-export function init(engine, loadData){
+export function init(engine, loadData) {
 
+  engine.camera.position.y = 10;
+  engine.camera.position.z = 0;
+  engine.camera.lookAt(0,0,0)
 
-  const size = 256;
-  gpuCompute = new GPUComputationRenderer(
-    size,
-    size,
-    engine.renderer
-  );
+  controls = new OrbitControls(engine.camera, engine.renderer.domElement);
 
-  const positionTexture = gpuCompute.createTexture();
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.05;
 
-  fillPositions(positionTexture);
-  
+  controls.enableZoom = true;
+  controls.enablePan = true;
+  controls.enableRotate = true;
 
-   positionVariable = gpuCompute.addVariable(
-    'tPosition',
-    positionShader,
-    positionTexture
-  );
+  const plane = new THREE.PlaneGeometry();
+  const planeMat = new THREE.MeshBasicMaterial({
+   map: loadData.bgTexture, depthWrite: false, depthTest: false 
+  });
+  bgMesh = new THREE.Mesh(plane,planeMat);
+  bgMesh.rotation.x = -Math.PI / 2
 
-  positionVariable.material.uniforms.uTime = uTime;
-  positionVariable.material.uniforms.uMouse = uMouse;
-  positionVariable.material.uniforms.tVolume = new THREE.Uniform(loadData.sdfTexture);
+  engine.scene.add(bgMesh)
 
-  gpuCompute.setVariableDependencies(positionVariable, [
-    positionVariable,
-  ])
+  engine.scene.add(loadData.model.scene)
 
-  const error = gpuCompute.init()
+  skeleton = loadData.model.scene.children[0].children[1];
+  snakeMesh = loadData.model.scene.children[0].children[0];
 
-  if (error !== null) {
-    console.error(error)
-  }
+  snakeMesh.skeleton.bones.forEach((bone, i) => {
+    if (!bone.parent.isBone) {
+      rootBone = bone;
+    } else {
 
-  /*** We will code bellow in the next slides ***/
- controls = new OrbitControls(engine.camera, engine.renderer.domElement);
-
-controls.enableDamping = true;
-controls.dampingFactor = 0.05;
-
-controls.enableZoom = true;
-controls.enablePan = true;
-controls.enableRotate = true;
-
-
-  const count = size * size;
-  const geometry = new THREE.BoxGeometry(0.25,0.25,0.25);
-
-  // one vec2 per instance
-  const references = new Float32Array(count * 2)
-
-  for (let i = 0; i < count; i++) {
-    const x = i % size
-    const y = Math.floor(i / size)
-
-    references[i * 2 + 0] = (x + 0.5) / size
-    references[i * 2 + 1] = (y + 0.5) / size
-  }
-
-  geometry.setAttribute(
-    'reference',
-    new THREE.InstancedBufferAttribute(references, 2)
-  )
-
-   const material = new THREE.ShaderMaterial({
-    uniforms: {
-      uPositionTexture: new THREE.Uniform(gpuCompute.getCurrentRenderTarget(positionVariable).texture),
-    },
-    vertexShader: `
-    attribute vec2 reference;
-
-    uniform sampler2D uPositionTexture;
-    varying vec2 vUv;
-    varying vec3 vNormal;
-
-    vec2 rotate(vec2 v, float a) {
-      float s = sin(a);
-      float c = cos(a);
-      mat2 m = mat2(c, s, -s, c);
-      return m * v;
+      const wiggleBone = new WiggleBone(bone, {
+        stiffness: 100,
+        damping: 57,
+      });
+      wiggleBones.push(wiggleBone);
     }
-
-    void main() {
-        vec4 instanceData =
-            texture2D(uPositionTexture, reference);
-
-        vNormal = normal;
-
-        vec3 transformed = position;
-
-        transformed *= 1. - abs(instanceData.w * 2. - 1.);
-        transformed.xy = rotate(transformed.xy, instanceData.w * 3.14 * 2. + instanceData.x);
-
-        // move whole plane to this simulated position
-        transformed += instanceData.xyz;
-
-        vUv = uv;
-        gl_Position =
-            projectionMatrix *
-            modelViewMatrix *
-            vec4(transformed, 1.0);
-    }
-
-    `,
-    fragmentShader: /* glsl */`
-    varying vec2 vUv;
-    varying vec3 vNormal;
-    void main(){
-
-      vec3 color = vec3(vNormal * 0.5 + 0.5);
-
-      gl_FragColor = vec4(color, 1. );
-    }
-    `,
   })
 
-  const mesh = new THREE.InstancedMesh(
-    geometry,
-    material,
-    count
-  );
+  const newMaterial = new THREE.MeshBasicMaterial();
+  newMaterial.transparent = true;
 
-  engine.scene.add(mesh);
-  mesh.renderOrder = 10000;
-  particleMesh = mesh;
+  newMaterial.map = snakeMesh.material.map;
+  snakeMesh.material = newMaterial;
 
+  let shadowMesh = snakeMesh.clone(true);
+  shadowMesh.skeleton = snakeMesh.skeleton;
+  shadowMesh.visible = true
+  shadowMesh.material = shadowMesh.material.clone();
+  shadowMesh.material.opacity = 0.3
+  shadowMesh.material.map = loadData.shadowTexture;
+  // shadowMesh.bind
+
+  shadowMesh.bindMode = THREE.DetachedBindMode;
+  shadowMesh.position.y += -1
+  loadData.shadowTexture.flipY = false
+  loadData.shadowTexture.needsUpdate = true;
+
+  engine.scene.add(shadowMesh);
 
 }
 
-export function resize(engine){
+export function resize(engine) {
 
+  let minSize = Math.min(engine.vp.scene.width, engine.vp.scene.height);
+  let maxSize = Math.max(engine.vp.scene.width, engine.vp.scene.height);
+
+  skeleton.position.z = -minSize * 0.55
+  skeleton.position.x = -minSize * 0.4
+
+  skeleton.rotation.y = -.56
+
+  // Mobile(Portrait) styles 
+  if (engine.vp.scene.height > engine.vp.scene.width) {
+    skeleton.position.z = + Math.max(0., engine.vp.scene.width * 1.2 - engine.vp.scene.height)
+    skeleton.position.x = -minSize * 0.65
+    skeleton.rotation.y = Math.PI * 0.2
+  }
+  skeleton.scale.setScalar(minSize / 5);
+
+  bgMesh.scale.setScalar(maxSize * 1.1);
 
 }
 
-export function tick(engine, time){
+
+export function tick(engine, time, dt) {
+
+  skeleton.rotation.y = Math.sin(time) - Math.atan2(engine.interaction.mouse.y, engine.interaction.mouse.x) + Math.PI * 0.25;
 
 
-  uMouse.value.x = engine.interaction.mouse.x * engine.vp.scene.width -  engine.vp.scene.width/2;
-  uMouse.value.y = -engine.interaction.mouse.y * engine.vp.scene.height +  engine.vp.scene.height/2;
+  wiggleBones.forEach((wiggleBone) => {
+    wiggleBone.update();
+  });
 
-  uTime.value = time;
   controls.update();
-    gpuCompute.compute();
-
-    particleMesh.material.uniforms.uPositionTexture.value = gpuCompute.getCurrentRenderTarget(positionVariable).texture;
-
 }
 
 
